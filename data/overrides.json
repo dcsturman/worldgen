@@ -366,6 +366,18 @@
           "tide_locked": true
         }
       ]
+    },
+    {
+      "sector": "Trojan Reach",
+      "hex": "1816",
+      "world": "Salif",
+      "note": "Pirates of Drinax Book 2, p.161: Salif is tidally locked. Nothing locks a main world automatically, so this entry is the only reason it is drawn as locked. Callisto places Salif (A6236A6-A) 1,346 Mkm from its F9 III primary, where its physics would turn freely (a 72-hour day); the stated lock wins and its day becomes its year, with the physics rotation kept as 'free'. The substellar point is left to the map seed.",
+      "bodies": [
+        {
+          "type": "main_world",
+          "tide_locked": true
+        }
+      ]
     }
   ]
 }
