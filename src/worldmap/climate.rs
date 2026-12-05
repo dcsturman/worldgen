@@ -417,6 +417,17 @@ pub struct TideLockedClimate {
     /// water, just above sea level, so the deepest basins flatten into dry
     /// playas instead of pooling; `-∞` (no floor) once there is liquid.
     pub dry_floor: f64,
+    /// Share of the surface the antistellar cold trap holds before water
+    /// spills over as liquid; see [`trap_capacity`].
+    pub trap_capacity: f64,
+    /// Angle (radians) around the substellar point inside which no liquid
+    /// survives; see [`hot_cap_deg`]. Zero where the air is thick enough.
+    pub hot_cap: f64,
+    /// Lowest water potential a point inside [`Self::hot_cap`] may have:
+    /// just above sea level once there is liquid, so a basin under the star
+    /// is a dry salt pan and its water goes to the ring instead; `-∞` until
+    /// [`Self::settle_water`] places liquid.
+    pub hot_floor: f64,
 }
 
 /// Area-weighted mean of [`temperature_at`] over the sphere:
@@ -507,6 +518,52 @@ const LOCKED_CURVE_MEAN: f64 = (1.0 - TERMINATOR_TRANSPORT) * 0.4 + TERMINATOR_T
 /// the coldest edge of the frost zone.
 pub const TRAP_CAPACITY: f64 = 0.15;
 
+/// The cold trap's capacity on a world with this atmosphere code.
+///
+/// [`TRAP_CAPACITY`] for a standard atmosphere and thicker. Thin air
+/// (codes 0–3) carries little heat to the night side and can't hold liquid
+/// against the day side's evaporation, so almost everything that leaves the
+/// day side freezes out on the night side: the trap holds more, and only a
+/// little is left as lakes along the ring. Salif (A6236A6-A, Pirates of
+/// Drinax) is the case: a sunside desert, its water frozen on the night side.
+pub fn trap_capacity(atmo: u8) -> f64 {
+    match atmo {
+        0..=3 => 0.25,
+        _ => TRAP_CAPACITY,
+    }
+}
+
+/// Half-angle (degrees) of the hot spot where no liquid water survives,
+/// by atmosphere code.
+///
+/// The ring bias ([`RING_BIAS`]) only tilts where water collects: a basin
+/// under the star deeper than the bias still fills first. On thin air that
+/// sea would boil off and refreeze on the night side, so a thin-atmosphere
+/// world's hot spot holds no liquid at all, its basins dry salt pans, and
+/// the water they'd have held goes to the ring. A standard atmosphere and
+/// thicker can keep a dayside sea, so there is no such zone.
+pub fn hot_cap_deg(atmo: u8) -> f64 {
+    match atmo {
+        0..=3 => 40.0,
+        4 | 5 => 25.0,
+        _ => 0.0,
+    }
+}
+
+/// Degrees the hot spot's edge wanders, so a basin straddling it gets a
+/// ragged shoreline rather than an arc of a circle.
+const HOT_EDGE_ROUGH_DEG: f64 = 6.0;
+
+/// A smooth, zero-centred wobble in `-1..=1` over the sphere for the hot
+/// spot's edge. Plain trigonometry rather than noise: it has to be callable
+/// from every water test (`water_potential` gets no fields), and it must
+/// draw nothing from the map's RNG.
+fn hot_edge_jitter(p: &[f64; 3]) -> f64 {
+    let a = (3.1 * p[0] + 1.7 * p[1] + 0.4).sin() * (2.3 * p[1] - 2.9 * p[2] + 1.1).cos();
+    let b = (4.3 * p[2] + 1.9 * p[0] - 0.7).sin();
+    (a + b) * 0.5
+}
+
 /// Temperature under the ice sheet. Below both the land ice threshold
 /// (0.10) and the sea-ice one (0.15), so the sheet renders as ice whatever
 /// the air above it is doing — a thick atmosphere's mild night doesn't melt a
@@ -591,7 +648,8 @@ impl ClimateModel {
                 fluid: decorations.fluid_oceans,
             });
         };
-        let spread = locked_spread(uwp.atmosphere());
+        let atmo = uwp.atmosphere();
+        let spread = locked_spread(atmo);
         let mean = ROTATING_MEAN_TEMP + bias;
         let t_night = mean - spread * LOCKED_CURVE_MEAN;
         Self::TideLocked(TideLockedClimate {
@@ -601,6 +659,9 @@ impl ClimateModel {
             sheet_theta: f64::INFINITY,
             relief_hyd: uwp.hydrographics(),
             dry_floor: f64::NEG_INFINITY,
+            trap_capacity: trap_capacity(atmo),
+            hot_cap: hot_cap_deg(atmo).to_radians(),
+            hot_floor: f64::NEG_INFINITY,
         })
     }
 
@@ -700,7 +761,8 @@ impl ClimateModel {
             Self::Rotating | Self::Warmed(_) => amplify_elevation(e - sea_level, hyd),
             Self::TideLocked(tl) => {
                 let theta = tl.theta(p);
-                let above = amplify_elevation(tl.potential_at(e, theta) - sea_level, tl.relief_hyd);
+                let above =
+                    amplify_elevation(tl.potential_at(e, theta, p) - sea_level, tl.relief_hyd);
                 if tl.under_sheet(theta, tf.polar_roughness(p)) {
                     above.min(SHEET_RELIEF_CAP)
                 } else {
@@ -770,23 +832,36 @@ impl TideLockedClimate {
     }
 
     fn water_potential(&self, e: f64, p: &[f64; 3]) -> f64 {
-        self.potential_at(e, self.theta(p))
+        self.potential_at(e, self.theta(p), p)
     }
 
-    fn potential_at(&self, e: f64, theta: f64) -> f64 {
+    /// Whether `p`, at `theta`, lies in the hot spot where no liquid stays.
+    fn in_hot_spot(&self, theta: f64, p: &[f64; 3]) -> bool {
+        self.hot_cap > 0.0
+            && theta < self.hot_cap + HOT_EDGE_ROUGH_DEG.to_radians() * hot_edge_jitter(p)
+    }
+
+    fn potential_at(&self, e: f64, theta: f64, p: &[f64; 3]) -> f64 {
         let d = (theta.to_degrees() - RING_THETA_DEG) / RING_WIDTH_DEG;
-        (e - RING_BIAS * (-d * d).exp()).max(self.dry_floor)
+        let v = (e - RING_BIAS * (-d * d).exp()).max(self.dry_floor);
+        if self.in_hot_spot(theta, p) {
+            v.max(self.hot_floor)
+        } else {
+            v
+        }
     }
 
     /// Split the world's water fraction between the antistellar ice trap and
     /// liquid water, and return the sea level for the liquid part.
     ///
     /// SPEC's order: the cold trap takes water first, up to
-    /// [`TRAP_CAPACITY`]; only the excess is liquid, and it goes where
+    /// [`Self::trap_capacity`]; only the excess is liquid, and it goes where
     /// [`Self::water_potential`] is lowest — the basins of the inner
-    /// terminator ring, then everywhere else. The liquid fraction is counted
-    /// over the whole grid but placed only outside the sheet, so ice plus
-    /// water together cover about `frac_water` of the world.
+    /// terminator ring, then everywhere else, but never the hot spot
+    /// ([`Self::hot_cap`]), whose basins become dry pans. The liquid fraction
+    /// is counted over the whole grid but placed only outside the sheet and
+    /// the hot spot, so ice plus water together cover about `frac_water` of
+    /// the world.
     ///
     /// The sheet is a cap of the right area around the antistellar point
     /// (`area = (1 + cos θ) / 2`), so its edge is analytic and every pixel can
@@ -794,7 +869,7 @@ impl TideLockedClimate {
     /// hex water potentials, which is what the rotating model does with raw
     /// elevation.
     pub fn settle_water(&mut self, frac_water: f64, grid: &Grid, tf: &TempField) -> f64 {
-        let ice = frac_water.min(TRAP_CAPACITY);
+        let ice = frac_water.min(self.trap_capacity);
         let liquid = frac_water - ice;
         self.sheet_theta = if ice > 0.0 {
             (2.0 * ice - 1.0).acos()
@@ -804,22 +879,32 @@ impl TideLockedClimate {
         self.relief_hyd = (liquid * 10.0).round() as u8;
 
         self.dry_floor = f64::NEG_INFINITY;
-        let mut open: Vec<f64> = grid
+        self.hot_floor = f64::NEG_INFINITY;
+        // Open ground (not under the sheet), each hex marked if it lies in
+        // the hot spot. The dry datum reads every open hex, as it always has;
+        // liquid is placed only outside the hot spot.
+        let mut open_all: Vec<(f64, bool)> = grid
             .hexes
             .iter()
-            .filter(|h| {
-                let theta = self.theta(&h.sphere_pos);
-                !self.under_sheet(theta, tf.polar_roughness(&h.sphere_pos))
+            .filter_map(|h| {
+                let p = &h.sphere_pos;
+                let theta = self.theta(p);
+                (!self.under_sheet(theta, tf.polar_roughness(p)))
+                    .then(|| (self.water_potential(h.elevation, p), self.in_hot_spot(theta, p)))
             })
-            .map(|h| self.water_potential(h.elevation, &h.sphere_pos))
             .collect();
-        open.sort_by(f64::total_cmp);
+        open_all.sort_by(|a, b| a.0.total_cmp(&b.0));
+        let wet = (grid.hexes.len() as f64 * liquid).round() as usize;
+        let open: Vec<f64> = if wet == 0 {
+            open_all.iter().map(|&(v, _)| v).collect()
+        } else {
+            open_all.iter().filter(|&&(_, hot)| !hot).map(|&(v, _)| v).collect()
+        };
         let Some(&highest) = open.last() else {
             // Everything is under the sheet (not reachable at TRAP_CAPACITY,
             // but a finite level keeps `above` finite if it ever is).
             return grid.hexes.iter().map(|h| h.elevation).fold(0.0, f64::min) - 1.0;
         };
-        let wet = (grid.hexes.len() as f64 * liquid).round() as usize;
         if wet == 0 {
             // No liquid: the datum is the floor of the deepest basins, and
             // the floor clamp keeps anything below it (a pixel can dip under
@@ -829,9 +914,13 @@ impl TideLockedClimate {
             self.dry_floor = datum + DRY_BASIN_FLOOR;
             datum
         } else if wet >= open.len() {
+            // More water than open ground outside the hot spot: a water
+            // world, whose hot spot floods with the rest.
             highest + 1.0
         } else {
-            open[wet]
+            let sea = open[wet];
+            self.hot_floor = sea + DRY_BASIN_FLOOR;
+            sea
         }
     }
 }

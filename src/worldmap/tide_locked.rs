@@ -7,7 +7,7 @@
 //! the whole pipeline rather than of any one function.
 
 use super::biome::Biome;
-use super::climate::ClimateModel;
+use super::climate::{self, ClimateModel};
 use super::features::Feature;
 use super::*;
 
@@ -604,4 +604,42 @@ fn hexes_and_pixels_agree_on_where_the_water_is() {
     }
     assert!(agree_flat * 100 >= n * 90, "flat: {agree_flat}/{n}");
     assert!(agree_globe * 100 >= n * 90, "globe: {agree_globe}/{n}");
+}
+
+#[test]
+fn thin_air_keeps_its_hot_spot_dry_and_its_water_frozen() {
+    // Salif (A6236A6-A, Pirates of Drinax): atmosphere 2, hydrographics 3.
+    // Its water should be a large night-side sheet plus a little liquid in
+    // the ring; a deep basin under the star must not hold a sea, however
+    // much deeper than the ring's basins it is.
+    let hot_cap = climate::hot_cap_deg(2);
+    for seed in [1u64, 2, 3, 11, 12, 13, 1816] {
+        let map = generate_decorated("A6236A6-A", seed, None, &locked()).unwrap();
+        let wet: Vec<f64> = pixel_above(&map, 20_000)
+            .into_iter()
+            .filter(|(_, a)| *a < 0.0)
+            .map(|(p, _)| map.climate.theta(&p).unwrap().to_degrees())
+            .collect();
+        // The edge wanders by HOT_EDGE_ROUGH_DEG; nothing inside that.
+        let hot = wet.iter().filter(|t| **t < hot_cap - 6.0).count();
+        assert_eq!(hot, 0, "seed {seed}: {hot} wet samples at the hot spot");
+        // Liquid is at most hydrographics 3's top (35%) less the trap (25%).
+        assert!(
+            wet.len() * 100 <= 20_000 * 11,
+            "seed {seed}: {} of 20000 samples are liquid",
+            wet.len()
+        );
+        let ClimateModel::TideLocked(tl) = &map.climate else { unreachable!() };
+        assert_eq!(tl.trap_capacity, 0.25);
+    }
+}
+
+#[test]
+fn standard_air_and_thicker_keep_the_old_water_rules() {
+    // The hot spot and the larger trap are for thin air only; a garden
+    // world's locked map is what it was.
+    for atmo in 6..=15u8 {
+        assert_eq!(climate::hot_cap_deg(atmo), 0.0, "atmosphere {atmo}");
+        assert_eq!(climate::trap_capacity(atmo), climate::TRAP_CAPACITY, "atmosphere {atmo}");
+    }
 }
