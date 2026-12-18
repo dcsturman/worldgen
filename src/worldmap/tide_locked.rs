@@ -620,8 +620,9 @@ fn thin_air_keeps_its_hot_spot_dry_and_its_water_frozen() {
             .filter(|(_, a)| *a < 0.0)
             .map(|(p, _)| map.climate.theta(&p).unwrap().to_degrees())
             .collect();
-        // The edge wanders by HOT_EDGE_ROUGH_DEG; nothing inside that.
-        let hot = wet.iter().filter(|t| **t < hot_cap - 6.0).count();
+        // Inside the band's inner edge (half of HOT_BAND_DEG in from the
+        // cap) less the edge's wander (HOT_EDGE_ROUGH_DEG), nothing is wet.
+        let hot = wet.iter().filter(|t| **t < hot_cap - 18.0).count();
         assert_eq!(hot, 0, "seed {seed}: {hot} wet samples at the hot spot");
         // Liquid is at most hydrographics 3's top (35%) less the trap (25%).
         assert!(

@@ -93,8 +93,8 @@ const PLANET_CACHE_PREFIX: &str = "world/v3";
 const FLAT_CACHE_PREFIX: &str = "world/v4";
 
 /// Extra object-path segment for renders of a *decorated* world (e.g. a
-/// tidal lock), placed after the variant: `world/v3/deco-v3/…`,
-/// `world/v3/globe/deco-v3/…`. Undecorated worlds keep their old paths.
+/// tidal lock), placed after the variant: `world/v3/deco-v4/…`,
+/// `world/v3/globe/deco-v4/…`. Undecorated worlds keep their old paths.
 ///
 /// The decorations are already in the cache key, so this isn't needed to
 /// keep decorated and undecorated renders apart. It exists so that locked
@@ -112,7 +112,10 @@ const FLAT_CACHE_PREFIX: &str = "world/v4";
 /// hot spot, and atmosphere 0–3 has a larger cold trap; Salif's sea under
 /// the star was the case. Every v2 locked world of that kind drew a dayside
 /// sea.
-const DECO_CACHE_VERSION: &str = "deco-v3";
+///
+/// v4: that hot spot takes hold across a band, so a sea reaching into it
+/// shrinks to its deepest ground instead of ending on an arc of a circle.
+const DECO_CACHE_VERSION: &str = "deco-v4";
 
 /// Globe (orthographic projection) render parameters for `?projection=globe`.
 /// Fixed server-side so the cache key stays `(seed, uwp, name, deco)` per variant
@@ -1703,10 +1706,10 @@ mod tests {
     #[test]
     fn decorated_paths_sit_under_the_deco_namespace() {
         let d = locked(None);
-        assert_eq!(planet_cache_object(None, 0xab, &d), "world/v4/deco-v3/00000000000000ab.png");
+        assert_eq!(planet_cache_object(None, 0xab, &d), "world/v4/deco-v4/00000000000000ab.png");
         assert_eq!(
             planet_cache_object(Some("globe-tex"), 0xab, &d),
-            "world/v3/globe-tex/deco-v3/00000000000000ab.png",
+            "world/v3/globe-tex/deco-v4/00000000000000ab.png",
         );
     }
 

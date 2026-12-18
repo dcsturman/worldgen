@@ -423,10 +423,10 @@ pub struct TideLockedClimate {
     /// Angle (radians) around the substellar point inside which no liquid
     /// survives; see [`hot_cap_deg`]. Zero where the air is thick enough.
     pub hot_cap: f64,
-    /// Lowest water potential a point inside [`Self::hot_cap`] may have:
-    /// just above sea level once there is liquid, so a basin under the star
-    /// is a dry salt pan and its water goes to the ring instead; `-∞` until
-    /// [`Self::settle_water`] places liquid.
+    /// Height a basin dried by the hot spot is flattened to: just above sea
+    /// level once there is liquid, so a basin under the star is a dry salt
+    /// pan and its water goes to the ring instead. `-∞` until
+    /// [`Self::settle_water`] places liquid, which leaves the hot spot off.
     pub hot_floor: f64,
 }
 
@@ -550,8 +550,20 @@ pub fn hot_cap_deg(atmo: u8) -> f64 {
     }
 }
 
-/// Degrees the hot spot's edge wanders, so a basin straddling it gets a
-/// ragged shoreline rather than an arc of a circle.
+/// Width (degrees) of the band over which the hot spot takes hold, centred
+/// on [`hot_cap_deg`]. Across it a basin must be ever deeper to keep its
+/// water ([`TideLockedClimate::hot_lift`]), so a sea that reaches into the
+/// band shrinks into its own deepest ground and its shore follows the
+/// terrain's contours. A hard edge cut a basin along an arc of a circle.
+const HOT_BAND_DEG: f64 = 24.0;
+
+/// How much deeper than sea level a basin must reach to hold water at the
+/// middle of [`HOT_BAND_DEG`], in raw elevation units. It grows without
+/// limit toward the band's inner edge, where no basin is deep enough.
+const HOT_EDGE_DEPTH: f64 = 0.12;
+
+/// Degrees the hot spot's band wanders, so even its smoothest stretch over
+/// flat ground isn't centred on a circle.
 const HOT_EDGE_ROUGH_DEG: f64 = 6.0;
 
 /// A smooth, zero-centred wobble in `-1..=1` over the sphere for the hot
@@ -835,17 +847,31 @@ impl TideLockedClimate {
         self.potential_at(e, self.theta(p), p)
     }
 
-    /// Whether `p`, at `theta`, lies in the hot spot where no liquid stays.
-    fn in_hot_spot(&self, theta: f64, p: &[f64; 3]) -> bool {
-        self.hot_cap > 0.0
-            && theta < self.hot_cap + HOT_EDGE_ROUGH_DEG.to_radians() * hot_edge_jitter(p)
+    /// How far below sea level ground at `p` must lie to hold liquid against
+    /// the hot spot: 0 outside it, rising through [`HOT_BAND_DEG`] to `∞` at
+    /// its inner edge and everywhere inside.
+    fn hot_lift(&self, theta: f64, p: &[f64; 3]) -> f64 {
+        if self.hot_cap <= 0.0 {
+            return 0.0;
+        }
+        let edge = self.hot_cap + HOT_EDGE_ROUGH_DEG.to_radians() * hot_edge_jitter(p);
+        let half = (HOT_BAND_DEG / 2.0).to_radians();
+        let x = smoothstep(half, -half, theta - edge);
+        if x >= 1.0 {
+            f64::INFINITY
+        } else {
+            HOT_EDGE_DEPTH * x / (1.0 - x)
+        }
     }
 
     fn potential_at(&self, e: f64, theta: f64, p: &[f64; 3]) -> f64 {
         let d = (theta.to_degrees() - RING_THETA_DEG) / RING_WIDTH_DEG;
         let v = (e - RING_BIAS * (-d * d).exp()).max(self.dry_floor);
-        if self.in_hot_spot(theta, p) {
-            v.max(self.hot_floor)
+        // Ground below sea level that isn't deep enough for the hot spot is a
+        // dry pan; deep enough, it keeps its water and its true depth.
+        let sea = self.hot_floor - DRY_BASIN_FLOOR;
+        if v < sea && v + self.hot_lift(theta, p) >= sea {
+            self.hot_floor
         } else {
             v
         }
@@ -880,26 +906,31 @@ impl TideLockedClimate {
 
         self.dry_floor = f64::NEG_INFINITY;
         self.hot_floor = f64::NEG_INFINITY;
-        // Open ground (not under the sheet), each hex marked if it lies in
-        // the hot spot. The dry datum reads every open hex, as it always has;
-        // liquid is placed only outside the hot spot.
-        let mut open_all: Vec<(f64, bool)> = grid
+        // Open ground (not under the sheet): each hex's water potential, and
+        // that potential with the hot spot's lift added. The dry datum reads
+        // the plain potentials, as it always has; liquid is ranked by the
+        // lifted ones, so a hex is wet iff `potential + lift < sea level` —
+        // the same test `potential_at` applies to every pixel — and the hot
+        // spot's share of the water goes to the ring.
+        let open_all: Vec<(f64, f64)> = grid
             .hexes
             .iter()
             .filter_map(|h| {
                 let p = &h.sphere_pos;
                 let theta = self.theta(p);
-                (!self.under_sheet(theta, tf.polar_roughness(p)))
-                    .then(|| (self.water_potential(h.elevation, p), self.in_hot_spot(theta, p)))
+                (!self.under_sheet(theta, tf.polar_roughness(p))).then(|| {
+                    let v = self.water_potential(h.elevation, p);
+                    (v, v + self.hot_lift(theta, p))
+                })
             })
             .collect();
-        open_all.sort_by(|a, b| a.0.total_cmp(&b.0));
         let wet = (grid.hexes.len() as f64 * liquid).round() as usize;
-        let open: Vec<f64> = if wet == 0 {
+        let mut open: Vec<f64> = if wet == 0 {
             open_all.iter().map(|&(v, _)| v).collect()
         } else {
-            open_all.iter().filter(|&&(_, hot)| !hot).map(|&(v, _)| v).collect()
+            open_all.iter().map(|&(_, w)| w).filter(|w| w.is_finite()).collect()
         };
+        open.sort_by(f64::total_cmp);
         let Some(&highest) = open.last() else {
             // Everything is under the sheet (not reachable at TRAP_CAPACITY,
             // but a finite level keeps `above` finite if it ever is).
