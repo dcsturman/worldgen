@@ -13,6 +13,34 @@
     <title>Callisto Traveller Tools</title>
     <!-- seo:head -->
 
+    <!-- A page held from before a deploy (a restored tab, a mobile tab
+         reloaded from cache) names the previous build's hashed bundle. Its
+         JS still loads from the year-long immutable cache, but its .wasm is
+         gone from the new image, so nginx's HTML 404 reaches
+         WebAssembly.instantiate: "expected magic word 00 61 73 6d, found
+         3c 68 74 6d" ("<htm"). Reloading fetches the current shell and its
+         bundle. At most once a minute per tab, so a failure the reload
+         doesn't cure still reaches Sentry instead of looping. -->
+    <script>
+      window.isStaleWasm = function (err) {
+        var m = err && (err.message || String(err));
+        return !!m && m.indexOf("expected magic word 00 61 73 6d") !== -1;
+      };
+      window.reloadForStaleWasm = function (err) {
+        if (window.staleWasmReloading) return true;
+        if (!window.isStaleWasm(err)) return false;
+        var key = "stale-wasm-reload";
+        var last = Number(sessionStorage.getItem(key)) || 0;
+        if (Date.now() - last < 60000) return false;
+        sessionStorage.setItem(key, String(Date.now()));
+        window.staleWasmReloading = true;
+        location.reload();
+        return true;
+      };
+      addEventListener("error", function (e) { window.reloadForStaleWasm(e.error); });
+      addEventListener("unhandledrejection", function (e) { window.reloadForStaleWasm(e.reason); });
+    </script>
+
     <!-- Sentry browser SDK -->
     <script
       src="https://browser.sentry-cdn.com/8.40.0/bundle.tracing.min.js"
@@ -24,6 +52,11 @@
           dsn: "https://0668bbff856f8f9380f622eed0580634@o4511288095080448.ingest.us.sentry.io/4511299412492288",
           tracesSampleRate: 0.1,
           environment: window.location.hostname === "localhost" ? "dev" : "production",
+          // A stale bundle the page is reloading to replace isn't a bug.
+          beforeSend: function (event, hint) {
+            var err = hint && hint.originalException;
+            return window.isStaleWasm(err) && window.reloadForStaleWasm(err) ? null : event;
+          },
         });
       }
     </script>
